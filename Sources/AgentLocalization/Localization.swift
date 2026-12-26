@@ -52,9 +52,20 @@ public enum L10n {
         for candidate in candidates.compactMap({ $0 }) {
             if let bundle = Bundle(url: candidate) { return bundle }
         }
+        #if os(macOS)
         // SwiftPM's accessor may fatalError outside the build tree, so evaluate
         // it only after looking for the resource in the packaged application.
         return Bundle.module
+        #else
+        // Elsewhere the engine is a bare executable. SwiftPM builds the bundle
+        // next to it, but the Windows package does not carry it, and there
+        // Bundle.module would stop the process at the first message. Without a
+        // catalog every message is its key: the English text.
+        for name in ["AgentProfiles_AgentLocalization.bundle", "AgentProfiles_AgentLocalization.resources"] {
+            if let bundle = Bundle(url: Bundle.main.bundleURL.appendingPathComponent(name)) { return bundle }
+        }
+        return Bundle.main
+        #endif
     }()
 
     private static let englishBundle = languageBundle("en")

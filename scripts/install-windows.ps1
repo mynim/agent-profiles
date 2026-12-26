@@ -14,7 +14,7 @@ Profiles are not touched: installing, updating or uninstalling keeps every
 Claude, Codex and Antigravity profile as it is.
 
 .EXAMPLE
-irm https://raw.githubusercontent.com/ajipurn/agent-profiles/main/scripts/install-windows.ps1 | iex
+irm https://raw.githubusercontent.com/mynim/agent-profiles/main/scripts/install-windows.ps1 | iex
 
 .EXAMPLE
 .\scripts\install-windows.ps1 -From "$HOME\Downloads\AgentProfiles-Windows-x64"
@@ -24,7 +24,7 @@ irm https://raw.githubusercontent.com/ajipurn/agent-profiles/main/scripts/instal
 #>
 param(
     [string]$From = '',
-    [string]$Repo = 'ajipurn/agent-profiles',
+    [string]$Repo = 'mynim/agent-profiles',
     [switch]$Uninstall,
     [switch]$NoStartup,
     [switch]$NoLaunch

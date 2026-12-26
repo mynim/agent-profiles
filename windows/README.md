@@ -15,14 +15,18 @@ stay off PATH), and the tray gets a Start menu shortcut and starts at sign-in.
 # From a downloaded build: the unzipped folder or the .zip itself
 .\scripts\install-windows.ps1 -From "$HOME\Downloads\AgentProfiles-Windows-x64"
 
-# From the latest GitHub release, once releases carry AgentProfiles-Windows-x64.zip
-irm https://raw.githubusercontent.com/ajipurn/agent-profiles/main/scripts/install-windows.ps1 | iex
+# From the latest GitHub release of mynim/agent-profiles (-Repo picks another)
+irm https://raw.githubusercontent.com/mynim/agent-profiles/main/scripts/install-windows.ps1 | iex
 ```
 
 Run it again with a newer build to update. `-Uninstall` removes the app, the
 command, the shortcut and the sign-in entry. `-NoStartup` skips the sign-in entry
 and `-NoLaunch` skips starting the tray. Profiles are never touched, so the
 downloaded folder can be deleted after installing.
+
+After updating from `windows-preview-2` or older, press **Settings → Claude →
+Install the claude profile shim** once more if you use it: the installer does not
+rewrite the shim, and the old one does not know "Same as Claude Desktop".
 
 ## Try a build
 
