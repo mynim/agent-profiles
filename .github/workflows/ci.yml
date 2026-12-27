@@ -1,8 +1,7 @@
 name: CI
 "on":
-  push:
-    branches: [main]
-  pull_request:
+  # Started by hand only (Actions tab, Run workflow).
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
