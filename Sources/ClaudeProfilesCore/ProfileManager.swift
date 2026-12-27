@@ -288,6 +288,9 @@ public final class ProfileManager: Sendable {
         let dest = profilesDir.appendingPathComponent(name)
         guard !itemExists(dest) else { throw ProfileError.profileExists(name) }
 
+        // Settled before the move: with Claude's folder gone, `claudeDir` could
+        // name a folder that a renamed package left behind.
+        let link = claudeDir
         switch claudeDirState() {
         case .realDirectory:
             // A rename, never a copy: Claude's data can be many gigabytes.
@@ -297,7 +300,7 @@ public final class ProfileManager: Sendable {
         case .symlink, .otherFile:
             throw ProfileError.nothingToMigrate
         }
-        try pointClaudeDir(at: dest)
+        try DirectoryLink.replace(at: link, pointingTo: dest) // the folder is gone or was never there
         try stowThirdParty(owner: name, known: true) // the setup Claude had goes with its data
         try pointThirdPartyDir(for: name)
         if itemExists(autoSetupDisabledFile) { try fm.removeItem(at: autoSetupDisabledFile) }
@@ -575,9 +578,9 @@ public final class ProfileManager: Sendable {
     }
 
     /// Copy the left-behind sessions of `tree` into the shared list; the old
-    /// folders are only read. The list's own copy of a session wins. A folder
-    /// that can't be read doesn't stop the relink, and is tried again at the
-    /// next one. True when something was read.
+    /// folders are only read. The list's own copy of a session wins. What can't
+    /// be read doesn't stop the rest or the relink, and its folder is tried
+    /// again at the next one. True when something was read.
     private func importLeftBehindSessions(tree: String, into sharedTree: URL, master: URL?) -> Bool {
         var done = Set(((try? String(contentsOf: importedFile, encoding: .utf8)) ?? "")
             .split(whereSeparator: \.isNewline).map(String.init))
@@ -586,21 +589,48 @@ public final class ProfileManager: Sendable {
         for dir in leftBehindDirs() {
             let source = dir.appendingPathComponent(tree)
             guard isRealDirectory(source), !done.contains(source.path) else { continue }
-            do {
-                for account in try realSubdirectories(of: source).sorted(by: { $0.path < $1.path }) {
-                    for org in try realSubdirectories(of: account).sorted(by: { $0.path < $1.path }) {
-                        let into = target ?? sharedTree.appendingPathComponent(account.lastPathComponent)
-                            .appendingPathComponent(org.lastPathComponent)
-                        target = into
-                        try merge(contentsOf: org, into: into, skipping: deletedSessions(in: into))
-                        imported = true
-                    }
+            var whole = true
+            for account in ((try? realSubdirectories(of: source)) ?? []).sorted(by: { $0.path < $1.path }) {
+                for org in ((try? realSubdirectories(of: account)) ?? []).sorted(by: { $0.path < $1.path }) {
+                    let into = target ?? sharedTree.appendingPathComponent(account.lastPathComponent)
+                        .appendingPathComponent(org.lastPathComponent)
+                    target = into
+                    if !copyMissing(from: org, into: into, skipping: deletedSessions(in: into)) { whole = false }
+                    imported = true
                 }
-                done.insert(source.path)
-                try (done.sorted().joined(separator: "\n") + "\n").write(to: importedFile, atomically: true, encoding: .utf8)
-            } catch { continue }
+            }
+            guard whole else { continue }
+            done.insert(source.path)
+            try? (done.sorted().joined(separator: "\n") + "\n").write(to: importedFile, atomically: true, encoding: .utf8)
         }
         return imported
+    }
+
+    /// `merge` that carries on past what it can't copy; false when there was
+    /// any. A file takes its name only once it is whole, so a copy cut short
+    /// is not mistaken for the session later.
+    private func copyMissing(from src: URL, into dst: URL, skipping skipped: Set<String> = []) -> Bool {
+        guard let names = try? fm.contentsOfDirectory(atPath: src.path),
+              (try? fm.createDirectory(at: dst, withIntermediateDirectories: true)) != nil else { return false }
+        var whole = true
+        for name in names where !skipped.contains(name) {
+            let from = src.appendingPathComponent(name), to = dst.appendingPathComponent(name)
+            if isRealDirectory(from) {
+                if itemExists(to), !isRealDirectory(to) { continue }
+                if !copyMissing(from: from, into: to) { whole = false }
+            } else if !itemExists(to) {
+                let part = dst.appendingPathComponent(".agent-profiles-part")
+                try? fm.removeItem(at: part)
+                do {
+                    try fm.copyItem(at: from, to: part)
+                    try fm.moveItem(at: part, to: to)
+                } catch {
+                    try? fm.removeItem(at: part)
+                    whole = false
+                }
+            }
+        }
+        return whole
     }
 
     /// Files not to bring back: Claude marks a deleted session with a
@@ -1149,9 +1179,9 @@ public final class ProfileManager: Sendable {
     }
 
     /// Recursive copy that never overwrites an existing file.
-    private func merge(contentsOf src: URL, into dst: URL, skipping skipped: Set<String> = []) throws {
+    private func merge(contentsOf src: URL, into dst: URL) throws {
         try fm.createDirectory(at: dst, withIntermediateDirectories: true)
-        for name in try fm.contentsOfDirectory(atPath: src.path) where !skipped.contains(name) {
+        for name in try fm.contentsOfDirectory(atPath: src.path) {
             let s = src.appendingPathComponent(name)
             let d = dst.appendingPathComponent(name)
             if !itemExists(d) {

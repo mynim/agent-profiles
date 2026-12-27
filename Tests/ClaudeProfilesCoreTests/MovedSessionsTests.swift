@@ -129,6 +129,79 @@ final class MovedSessionsTests {
         #expect(read(live(a1, o1).appendingPathComponent("local_9.json")) == "old")
     }
 
+    /// The whole move: three accounts, both session trees, sessions in every
+    /// old and new place, and switches back and forth with new sessions made on
+    /// the way. Each account must see every session, unchanged, after each switch.
+    @Test func testEveryAccountSeesEverySessionThroughSwitches() throws {
+        let accounts = [("main", a1, o1), ("work", a2, o2),
+                        ("home", "55555555-5555-4555-8555-555555555555", "66666666-6666-4666-8666-666666666666")]
+        let agent = "local-agent-mode-sessions"
+        let packaged = local.appendingPathComponent("Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming")
+        let old = [packaged.appendingPathComponent("Claude"), packaged.appendingPathComponent("Claude-Profiles/x"),
+                   roaming.appendingPathComponent("Claude"), roaming.appendingPathComponent("Claude-Profiles/old"),
+                   roaming.appendingPathComponent("Claude-Profiles/_shared-sessions"),
+                   roaming.appendingPathComponent("Claude-Profiles/_third-party/old"),
+                   local.appendingPathComponent("Claude-Data/anthropicpbc.claude_fnn82j28hfe8t")]
+        var expected: [String: [String: String]] = [code: [:], agent: [:]]
+        var n = 0
+        func add(_ count: Int, in dir: URL, _ account: String, _ org: String) throws {
+            for tree in [code, agent] {
+                for _ in 0..<count {
+                    n += 1
+                    let name = tree == code ? "local_\(n).json" : "local_\(n)/deep/audit.jsonl"
+                    try write("session \(n)", to: dir.appendingPathComponent("\(tree)/\(account)/\(org)/\(name)"))
+                    expected[tree]![name] = "session \(n)"
+                }
+            }
+        }
+        for (i, dir) in old.enumerated() {
+            for (_, account, org) in accounts { try add(3 + i, in: dir, account, org) }
+        }
+        for (i, (name, account, org)) in accounts.enumerated() {
+            if i > 0 { try pm.createProfile(name: name); try pm.switchTo(name: name) }
+            try signIn(account, org: org)
+            try add(5, in: claude, account, org)
+            if i == 0 { try pm.migrate(name: name) }
+        }
+        try pm.enableSharedHistory(promoteActive: true)
+
+        for i in 0..<9 {
+            let (name, account, org) = accounts[i % 3]
+            try switchAccount(name)
+            for tree in [code, agent] {
+                let dir = claude.appendingPathComponent("\(tree)/\(account)/\(org)")
+                #expect(!DirectoryLink.isLink(dir))
+                #expect(try fm.contentsOfDirectory(atPath: dir.path).count == expected[tree]!.count)
+                let wrong = expected[tree]!.filter { read(dir.appendingPathComponent($0.key)) != $0.value }
+                #expect(wrong.isEmpty, "\(name), \(tree): \(wrong.count) of \(expected[tree]!.count) missing")
+            }
+            #expect(pm.liveOrgState() == .master)
+            try add(2, in: claude, account, org)
+        }
+        #expect(expected[code]!.count == 7 * 3 * 6 + 15 + 18)
+    }
+
+    #if !os(Windows)
+    /// One file that can't be read must not keep the others out.
+    @Test(.enabled(if: getuid() != 0)) func testUnreadableSessionDoesNotStopTheOthers() throws {
+        try setUpTwoProfiles()
+        let old = roaming.appendingPathComponent("Claude-Profiles/old/\(code)/\(a1)/\(o1)")
+        for i in 0..<20 { try write("old", to: old.appendingPathComponent("local_u\(i).json")) }
+        let bad = old.appendingPathComponent("local_u7.json").path
+        try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: bad)
+        try pm.enableSharedHistory(promoteActive: true)
+        func arrived() throws -> [String] {
+            try fm.contentsOfDirectory(atPath: live(a2, o2).path).filter { $0.contains("local_u") }
+        }
+        #expect(try arrived().count == 19)
+
+        // Readable again (the program that held it closed): it joins at the next relink.
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: bad)
+        try pm.enableSharedHistory(promoteActive: true)
+        #expect(try arrived().count == 20)
+    }
+    #endif
+
     @Test func testNothingIsLeftBehindOffWindows() throws {
         #if !os(Windows)
         try write("x", to: roaming.appendingPathComponent("Claude-Profiles/a/\(code)/\(a1)/\(o1)/local_1.json"))
