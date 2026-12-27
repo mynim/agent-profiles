@@ -45,8 +45,13 @@ public final class ProfileManager: Sendable {
     public let home: URL
     private var fm: FileManager { .default }
 
-    public init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+    /// `%LOCALAPPDATA%`; nil off Windows.
+    let localAppData: URL?
+
+    /// `localAppData` is for tests, which try the Windows layout on any system.
+    public init(home: URL = FileManager.default.homeDirectoryForCurrentUser, localAppData: URL? = nil) {
         self.home = home.standardizedFileURL
+        self.localAppData = localAppData?.standardizedFileURL ?? PlatformPaths.localAppData(home: self.home)
     }
 
     /// The folder Claude Desktop runs from, which becomes the link to the
@@ -72,7 +77,7 @@ public final class ProfileManager: Sendable {
     /// `%LOCALAPPDATA%\Claude-Data` once Claude Desktop has made it; nil
     /// before that and off Windows.
     var claudeDataRoot: URL? {
-        guard let local = PlatformPaths.localAppData(home: home) else { return nil }
+        guard let local = localAppData else { return nil }
         let root = local.appendingPathComponent("Claude-Data")
         return itemType(root) == .typeDirectory ? root : nil
     }
@@ -181,7 +186,7 @@ public final class ProfileManager: Sendable {
     }
 
     private func orgIDs(of sessionHome: SessionHome) -> Set<String> {
-        let ids = orgIDs(of: sessionHome.dir)
+        let ids = sessionOrgIDs(of: sessionHome.dir)
         return sessionHome.thirdParty && ids.isEmpty ? [Self.localOrgID] : ids
     }
 
@@ -518,10 +523,93 @@ public final class ProfileManager: Sendable {
                 try DirectoryLink.create(at: link, pointingTo: sharedTree)
             }
             let preferred = active.flatMap { activeOrgDir(in: sharedTree, profile: $0) }
-            let master = try consolidateOrgDirs(in: sharedTree, preferred: preferred)
+            var master = try consolidateOrgDirs(in: sharedTree, preferred: preferred)
+            if importLeftBehindSessions(tree: tree, into: sharedTree, master: master), master == nil {
+                master = try consolidateOrgDirs(in: sharedTree, preferred: preferred)
+            }
             try prelinkAccounts(in: sharedTree, master: master, profiles: names)
         }
         return backup
+    }
+
+    // MARK: - Sessions in folders Claude or this app moved away from
+
+    /// Which left-behind trees joined the shared history already, one path per
+    /// line. Each joins once: a session deleted since must not come back.
+    private var importedFile: URL { sharedDir.appendingPathComponent("_imported") }
+
+    /// Folders with session trees that no profile reaches any more, Windows
+    /// only: Claude Desktop's data went from the package's virtualized
+    /// `LocalCache\Roaming\Claude` (or `%APPDATA%\Claude`) to `Claude-Data`,
+    /// and this app's profiles followed it from `%APPDATA%\Claude-Profiles`.
+    func leftBehindDirs() -> [URL] {
+        guard let local = localAppData else { return [] }
+        func subfolders(_ dir: URL) -> [URL] {
+            ((try? realSubdirectories(of: dir)) ?? []).sorted { $0.path < $1.path }
+        }
+        /// Claude's folder and this app's profiles under one app data root.
+        func appData(_ root: URL) -> [URL] {
+            let old = root.appendingPathComponent("Claude-Profiles")
+            return [root.appendingPathComponent("Claude"), old.appendingPathComponent("_shared-sessions")]
+                + subfolders(old).filter { !$0.lastPathComponent.hasPrefix("_") }
+                + subfolders(old.appendingPathComponent(Self.thirdPartySlotsName)).filter { !$0.lastPathComponent.hasPrefix("_") }
+        }
+        var dirs: [URL] = []
+        if let root = claudeDataRoot { // a renamed package leaves its old folder
+            dirs += subfolders(root).filter { Self.isFamilyName($0.lastPathComponent.lowercased()) }
+        }
+        dirs += appData(PlatformPaths.appData(home: home))
+        for package in subfolders(local.appendingPathComponent("Packages")) {
+            let name = package.lastPathComponent.lowercased()
+            guard name.hasPrefix("claude_") || Self.packageFamilies.contains(name) else { continue }
+            dirs += appData(package.appendingPathComponent("LocalCache/Roaming"))
+        }
+        // What is in use now is not left behind: Claude's folder, and
+        // everything under the profiles folder.
+        let live = claudeDir.standardizedFileURL.path.lowercased()
+        let managed = profilesDir.standardizedFileURL.path.lowercased() + "/"
+        return dirs.filter { dir in
+            let path = dir.standardizedFileURL.path.lowercased()
+            return path != live && !path.hasPrefix(managed) && isRealDirectory(dir)
+        }
+    }
+
+    /// Copy the left-behind sessions of `tree` into the shared list; the old
+    /// folders are only read. The list's own copy of a session wins. A folder
+    /// that can't be read doesn't stop the relink, and is tried again at the
+    /// next one. True when something was read.
+    private func importLeftBehindSessions(tree: String, into sharedTree: URL, master: URL?) -> Bool {
+        var done = Set(((try? String(contentsOf: importedFile, encoding: .utf8)) ?? "")
+            .split(whereSeparator: \.isNewline).map(String.init))
+        var target = master
+        var imported = false
+        for dir in leftBehindDirs() {
+            let source = dir.appendingPathComponent(tree)
+            guard isRealDirectory(source), !done.contains(source.path) else { continue }
+            do {
+                for account in try realSubdirectories(of: source).sorted(by: { $0.path < $1.path }) {
+                    for org in try realSubdirectories(of: account).sorted(by: { $0.path < $1.path }) {
+                        let into = target ?? sharedTree.appendingPathComponent(account.lastPathComponent)
+                            .appendingPathComponent(org.lastPathComponent)
+                        target = into
+                        try merge(contentsOf: org, into: into, skipping: deletedSessions(in: into))
+                        imported = true
+                    }
+                }
+                done.insert(source.path)
+                try (done.sorted().joined(separator: "\n") + "\n").write(to: importedFile, atomically: true, encoding: .utf8)
+            } catch { continue }
+        }
+        return imported
+    }
+
+    /// Files not to bring back: Claude marks a deleted session with a
+    /// `deleted_<id>` file beside the others.
+    private func deletedSessions(in dir: URL) -> Set<String> {
+        let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+        return Set(names.filter { $0.hasPrefix("deleted_") }.map { $0.dropFirst("deleted_".count) }.flatMap { id in
+            id.hasPrefix("local_") ? ["\(id).json"] : ["local_\(id).json"]
+        })
     }
 
     /// The active account's `<account>/<org>` path inside `tree`, once Claude has
@@ -861,7 +949,7 @@ public final class ProfileManager: Sendable {
     /// sidebar starts empty even with shared history on.
     public func hasAccountIDs(profile name: String) -> Bool {
         let dir = profilesDir.appendingPathComponent(name)
-        return accountID(of: dir) != nil && !orgIDs(of: dir).isEmpty
+        return accountID(of: dir) != nil && !sessionOrgIDs(of: dir).isEmpty
     }
 
     /// Last usage-limit numbers Claude Desktop saw for this profile's account,
@@ -892,7 +980,7 @@ public final class ProfileManager: Sendable {
     /// switches doesn't reach either, so they hold whichever account Claude
     /// Desktop is signed in to. Empty off Windows. `localAppData` is for tests.
     public func externalDataDirs(localAppData: URL? = nil) -> [URL] {
-        guard let local = localAppData ?? PlatformPaths.localAppData(home: home) else { return [] }
+        guard let local = localAppData ?? self.localAppData else { return [] }
         var candidates: [URL] = []
         let dataRoot = local.appendingPathComponent("Claude-Data")
         // Once profiles are set up there, Claude's folder is the profile link
@@ -922,7 +1010,7 @@ public final class ProfileManager: Sendable {
     /// first profile, and the Windows tray reads it where it is. Empty once
     /// there are profiles, and off Windows. `localAppData` is for tests.
     public func signedInDirs(localAppData: URL? = nil) -> [URL] {
-        guard localAppData != nil || PlatformPaths.localAppData(home: home) != nil, profiles().isEmpty else { return [] }
+        guard localAppData != nil || self.localAppData != nil, profiles().isEmpty else { return [] }
         var seen: Set<String> = []
         return ([claudeDir] + externalDataDirs(localAppData: localAppData)).filter {
             seen.insert($0.standardizedFileURL.path.lowercased()).inserted
@@ -962,12 +1050,16 @@ public final class ProfileManager: Sendable {
         return (sealed, orgIDs(of: dir))
     }
 
-    /// ownerAccountId from cowork-enabled-cli-ops.json — written on login.
+    /// The account Claude files this folder's sessions under: the one it is
+    /// signed in as (`lastKnownAccountUuid`), else the owner Cowork recorded in
+    /// cowork-enabled-cli-ops.json. Not every install has the latter, and a
+    /// profile signed in to another account since can still hold the old one.
     private func accountID(of profileDir: URL) -> String? {
-        guard let data = try? Data(contentsOf: profileDir.appendingPathComponent("cowork-enabled-cli-ops.json")),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return nil }
-        return json["ownerAccountId"] as? String
+        if let signedIn = DesktopLogin.sealed(inProfileDir: profileDir)?.accountID, !signedIn.isEmpty { return signedIn }
+        if let data = try? Data(contentsOf: profileDir.appendingPathComponent("cowork-enabled-cli-ops.json")),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let owner = json["ownerAccountId"] as? String { return owner }
+        return configJSON(of: profileDir)?["lastKnownAccountUuid"] as? String
     }
 
     private func configJSON(of profileDir: URL) -> [String: Any]? {
@@ -984,6 +1076,17 @@ public final class ProfileManager: Sendable {
             if parts.count == 3, parts[2].count == 36 { ids.insert(String(parts[2])) }
         }
         return ids
+    }
+
+    /// `orgIDs`, or when config.json names none, the organizations Claude has
+    /// made folders for under the account: its plugin list and its sessions.
+    private func sessionOrgIDs(of profileDir: URL) -> Set<String> {
+        let ids = orgIDs(of: profileDir)
+        guard ids.isEmpty, let account = accountID(of: profileDir) else { return ids }
+        let names = (["plugin-list"] + Self.sessionTrees).flatMap { folder in
+            (try? fm.contentsOfDirectory(atPath: profileDir.appendingPathComponent(folder).appendingPathComponent(account).path)) ?? []
+        }
+        return Set(names.filter { UUID(uuidString: $0) != nil })
     }
 
     // MARK: - Internals
@@ -1046,9 +1149,9 @@ public final class ProfileManager: Sendable {
     }
 
     /// Recursive copy that never overwrites an existing file.
-    private func merge(contentsOf src: URL, into dst: URL) throws {
+    private func merge(contentsOf src: URL, into dst: URL, skipping skipped: Set<String> = []) throws {
         try fm.createDirectory(at: dst, withIntermediateDirectories: true)
-        for name in try fm.contentsOfDirectory(atPath: src.path) {
+        for name in try fm.contentsOfDirectory(atPath: src.path) where !skipped.contains(name) {
             let s = src.appendingPathComponent(name)
             let d = dst.appendingPathComponent(name)
             if !itemExists(d) {
