@@ -13,7 +13,7 @@ final class ClaudeDataLayoutTests {
     let pm: ProfileManager
 
     init() throws {
-        home = fm.temporaryDirectory.appendingPathComponent("claude-data-layout-\(UUID().uuidString)")
+        home = fm.temporaryDirectory.appendingPathComponent("layout-\(UUID().uuidString)") // short: Windows stops folder paths at 248
         try fm.createDirectory(at: home, withIntermediateDirectories: true)
         pm = ProfileManager(home: home)
     }

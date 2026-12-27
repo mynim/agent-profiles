@@ -30,7 +30,7 @@ rewrite the shim, and the old one does not know "Same as Claude Desktop".
 
 ## Try a build
 
-Every push builds `AgentProfiles-Windows-x64.zip` in GitHub Actions: workflow
+GitHub Actions builds `AgentProfiles-Windows-x64.zip` when started by hand: workflow
 **Windows app**, artifact **AgentProfiles-Windows-x64**.
 
 1. Download the zip and install it with the script above, or unzip it to a

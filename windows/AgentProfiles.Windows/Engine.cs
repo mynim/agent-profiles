@@ -35,9 +35,13 @@ public sealed class Engine
             ?? throw new EngineException(L10n.Tr("The engine answered with nothing."));
     }
 
-    /// <summary>A command whose JSON answer isn't needed (switches, setup).</summary>
+    /// <summary>
+    /// A command whose JSON answer isn't needed (switches, setup). It gets long:
+    /// joining shared history copies sessions, which can be gigabytes, and ending
+    /// the engine halfway would leave Claude closed and the list half copied.
+    /// </summary>
     public Task RunAsync(params string[] arguments) =>
-        RunRawAsync(arguments.Append("--json"), TimeSpan.FromMinutes(2));
+        RunRawAsync(arguments.Append("--json"), TimeSpan.FromMinutes(30));
 
     async Task<string> RunRawAsync(IEnumerable<string> arguments, TimeSpan timeout)
     {

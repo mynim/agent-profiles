@@ -97,6 +97,14 @@ Found on a real install (Claude 19.39161.4.0, MSIX, December 2026):
   not own the shared list yet (after its first sign-in), and the tray offers
   a relink. The Mac app relinks whenever Claude quits; the tray does it on a
   switch, or when asked.
+  - Whose sessions a profile's are comes from `lastKnownAccountUuid` in
+    `config.json`, and only without a sign-in there from Cowork's
+    `cowork-enabled-cli-ops.json`, which not every install has.
+  - Sessions in folders that were moved away from join the list too, copied
+    once each and never moved: `%APPDATA%\Claude`, `%APPDATA%\Claude-Profiles`,
+    both of these in the package's `LocalCache\Roaming`, and the `Claude-Data`
+    folder of a renamed package. `_shared-sessions\_imported` lists what has
+    joined, so a session deleted since does not come back.
 - **Cache format.** `Cache\Cache_Data` is Chromium's SQL disk cache: an
   `index` file (`SQLCacheWal3`) and SQLite shards `sqldb0`, `sqldb1`, … in
   WAL mode, not the simple cache's `*_0` files. `SQLCacheReader` reads it.
